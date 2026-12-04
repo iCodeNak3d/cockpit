@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Cockpit · Sign in</title>
+<!--
+  Page publique du Cockpit : écran de connexion et chargeur, rien d'autre (aucune donnée, aucun nom).
+  - Sans paramètre : connexion, puis le cockpit est demandé au serveur (GET …/pleasefix-memory/cockpit) avec la clé
+    ou la session de la personne, et écrit dans cette page. Le serveur ne le donne qu'à une adresse de l'équipe.
+  - Avec ?authorization_id=… : c'est le connecteur d'un LLM (Claude, ChatGPT…) qui demande l'accès ; la personne
+    choisit comment se connecter, et le serveur (oauth-consent) approuve la demande.
+  Méthodes : clé personnelle pfx_ (donnée par le dirigeant), lien par e-mail (SMTP réglé dans Supabase),
+  Microsoft et Google (affichés seulement si le fournisseur est activé dans Supabase).
+-->
+<style>
+  :root { color-scheme: light dark; --fond:#f6f7f9; --carte:#fff; --texte:#141821; --doux:#5b6475; --bord:#dfe3ea; --accent:#2f6fed; --erreur:#c2410c; }
+  @media (prefers-color-scheme: dark) { :root { --fond:#0f1218; --carte:#171b23; --texte:#e7eaf0; --doux:#98a1b2; --bord:#2a303c; --accent:#6c9bff; --erreur:#fb923c; } }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--fond); color:var(--texte); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; padding:24px; }
+  main { width:100%; max-width:400px; background:var(--carte); border:1px solid var(--bord); border-radius:14px; padding:28px; display:flex; flex-direction:column; gap:18px; }
+  h1 { font-size:20px; margin:0; }
+  p { margin:0; color:var(--doux); font-size:14px; }
+  .bloc { display:flex; flex-direction:column; gap:8px; }
+  .bloc + .bloc { border-top:1px solid var(--bord); padding-top:18px; }
+  label { font-size:13px; font-weight:600; }
+  input { width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--bord); background:transparent; color:inherit; font:inherit; }
+  button { padding:9px 12px; border-radius:8px; border:1px solid var(--bord); background:transparent; color:inherit; font:inherit; font-weight:600; cursor:pointer; }
+  button.principal { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.55; cursor:default; }
+  .ligne { display:flex; gap:8px; }
+  .ligne input { flex:1; }
+  .fournisseurs { display:flex; flex-direction:column; gap:8px; }
+  .msg { font-size:13px; }
+  .msg.erreur { color:var(--erreur); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main id="ecran" hidden>
+  <div class="bloc">
+    <h1 id="titre">Sign in to the Cockpit</h1>
+    <p id="sous-titre">Use the method your team set up for you.</p>
+    <p class="msg erreur" id="erreur" hidden></p>
+  </div>
+
+  <div class="bloc fournisseurs" id="bloc-fournisseurs" hidden>
+    <button type="button" id="btn-azure" hidden>Continue with Microsoft</button>
+    <button type="button" id="btn-google" hidden>Continue with Google</button>
+  </div>
+
+  <form class="bloc" id="form-mail">
+    <label for="mail">Email</label>
+    <div class="ligne"><input id="mail" type="email" autocomplete="email" placeholder="you@company.com" required><button type="submit">Send link</button></div>
+    <div class="bloc" id="bloc-code" hidden style="border:0;padding:0">
+      <p class="msg" id="mail-info"></p>
+      <div class="ligne"><input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code, if the email shows one"><button type="button" id="btn-code">Verify</button></div>
+    </div>
+  </form>
+
+  <form class="bloc" id="form-cle">
+    <label for="cle">Personal key</label>
+    <div class="ligne"><input id="cle" autocomplete="off" spellcheck="false" placeholder="pfx_…" required><button class="principal" type="submit">Sign in</button></div>
+    <p class="msg">Your cockpit admin gives you this key. Keep it to yourself.</p>
+  </form>
+</main>
+
+<script>
+(() => {
+  const SUPA = 'https://hvezthiptvbehnybbkaj.supabase.co';
+  const ANON = 'sb_publishable_erqSLYmTJiW92Kv4Ltiu0g_vc4Sy8-I'; // clé publique, faite pour être dans une page
+  const FN = `${SUPA}/functions/v1/pleasefix-memory`;
+  const CONSENT = `${SUPA}/functions/v1/oauth-consent`;
+  const AUTH = 'pf-web-auth';
+  const PAGE = location.origin + location.pathname;
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  const authorizationId = params.get('authorization_id');
+
+  const lire = () => { try { return JSON.parse(localStorage.getItem(AUTH) || 'null'); } catch (e) { return null; } };
+  const ranger = (a) => localStorage.setItem(AUTH, JSON.stringify(a));
+  const oublier = () => localStorage.removeItem(AUTH);
+  const sessionDe = (s) => ({ access_token: s.access_token, refresh_token: s.refresh_token, expires_at: Number(s.expires_at) || Math.floor(Date.now() / 1000) + Number(s.expires_in || 3600) });
+
+  function erreur(t) { const e = $('erreur'); e.textContent = t || ''; e.hidden = !t; }
+  function ecran(t) {
+    $('ecran').hidden = false;
+    if (authorizationId) { $('titre').textContent = 'Connect your AI assistant to the Cockpit'; $('sous-titre').textContent = 'Sign in once: your assistant (Claude, ChatGPT…) then reads the cockpit with your access.'; }
+    erreur(t);
+  }
+
+  async function auth(chemin, corps) {
+    const r = await fetch(`${SUPA}/auth/v1/${chemin}`, { method: 'POST', headers: { apikey: ANON, 'Content-Type': 'application/json' }, body: JSON.stringify(corps) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.msg || j.error_description || j.message || `HTTP ${r.status}`);
+    return j;
+  }
+  async function jeton() {
+    const a = lire();
+    if (!a) return null;
+    if (a.cle) return a.cle;
+    if (a.expires_at * 1000 > Date.now() + 60000) return a.access_token;
+    try { const s = await auth('token?grant_type=refresh_token', { refresh_token: a.refresh_token }); ranger(sessionDe(s)); return s.access_token; }
+    catch (e) { oublier(); return null; }
+  }
+
+  // Connecteur d'un LLM : on fait approuver sa demande, puis on le laisse reprendre la main.
+  async function approuver(chemin, corps) {
+    const r = await fetch(`${CONSENT}/${chemin}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ authorization_id: authorizationId, ...corps }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.redirect) throw new Error(j.error || `HTTP ${r.status}`);
+    location.replace(j.redirect);
+  }
+
+  async function chargerCockpit() {
+    const t = await jeton();
+    if (!t) return ecran(sessionStorage.getItem('pf-web-raison') || '');
+    const r = await fetch(`${FN}/cockpit`, { headers: { Authorization: `Bearer ${t}` } }).catch(() => null);
+    if (!r) return ecran('The server did not answer. Check your connection and reload.');
+    if (r.status === 401 || r.status === 403) { const j = await r.json().catch(() => ({})); oublier(); return ecran(j.error_description || j.error || 'Access refused.'); }
+    if (!r.ok) return ecran(`The cockpit could not be loaded (HTTP ${r.status}). Reload in a minute.`);
+    const html = await r.text();
+    sessionStorage.removeItem('pf-web-raison');
+    localStorage.setItem('pf-web-cfg', JSON.stringify({ fn: FN, supabase: SUPA, anon: ANON }));
+    document.open(); document.write(html); document.close();
+  }
+
+  async function connecte(a) {
+    if (authorizationId) return a.cle ? approuver('cle', { cle: a.cle }) : approuver('session', { access_token: a.access_token, refresh_token: a.refresh_token });
+    ranger(a);
+    return chargerCockpit();
+  }
+  const essayer = (btn, f) => async (ev) => {
+    ev?.preventDefault(); erreur('');
+    if (btn) btn.disabled = true;
+    try { await f(); } catch (e) { ecran(e.message || String(e)); } finally { if (btn) btn.disabled = false; }
+  };
+
+  // Retours : lien avec la clé (#cle=pfx_…), ou retour de Microsoft / Google / lien e-mail (#access_token=…).
+  const h = new URLSearchParams(location.hash.slice(1));
+  const retour = h.get('cle') ? { cle: h.get('cle') } : h.get('access_token') ? sessionDe(Object.fromEntries(h)) : null;
+  const erreurRetour = h.get('error_description');
+  if (retour || erreurRetour) history.replaceState(null, '', location.pathname + location.search);
+
+  // Méthodes proposées : Microsoft et Google seulement si le fournisseur est activé.
+  fetch(`${SUPA}/auth/v1/settings`, { headers: { apikey: ANON } }).then((r) => r.json()).then((s) => {
+    const ext = s?.external || {};
+    $('btn-azure').hidden = !ext.azure; $('btn-google').hidden = !ext.google;
+    $('bloc-fournisseurs').hidden = !ext.azure && !ext.google;
+  }).catch(() => {});
+  const fournisseur = (p) => () => {
+    if (authorizationId) { location.href = `${CONSENT}?authorization_id=${encodeURIComponent(authorizationId)}&p=${p}`; return; }
+    const u = new URL(`${SUPA}/auth/v1/authorize`);
+    u.searchParams.set('provider', p); u.searchParams.set('redirect_to', PAGE);
+    if (p === 'azure') u.searchParams.set('scopes', 'openid email profile');
+    location.href = u.toString();
+  };
+  $('btn-azure').onclick = fournisseur('azure');
+  $('btn-google').onclick = fournisseur('google');
+
+  const retourMail = () => PAGE + (authorizationId ? `?authorization_id=${encodeURIComponent(authorizationId)}` : '');
+  $('form-mail').onsubmit = essayer($('form-mail').querySelector('button'), async () => {
+    const email = $('mail').value.trim().toLowerCase();
+    try { await auth(`otp?redirect_to=${encodeURIComponent(retourMail())}`, { email, create_user: true }); }
+    catch (e) { throw new Error(/not authorized|smtp|sending/i.test(e.message) ? 'Email sign-in is not set up yet. Use your personal key.' : e.message); }
+    $('bloc-code').hidden = false;
+    $('mail-info').textContent = `Email sent to ${email}. Open the link on this device (check spam), or type the code if the email shows one.`;
+  });
+  $('btn-code').onclick = essayer($('btn-code'), async () => {
+    const s = await auth('verify', { type: 'email', email: $('mail').value.trim().toLowerCase(), token: $('code').value.trim() });
+    await connecte(sessionDe(s));
+  });
+  $('form-cle').onsubmit = essayer($('form-cle').querySelector('button'), () => connecte({ cle: $('cle').value.trim() }));
+
+  if (retour) essayer(null, () => connecte(retour))();
+  else if (erreurRetour) ecran(erreurRetour);
+  else if (authorizationId) ecran('');
+  else chargerCockpit();
+})();
+</script>
+</body>
+</html>
