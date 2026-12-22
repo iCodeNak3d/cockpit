@@ -53,10 +53,10 @@
 
   <form class="bloc" id="form-mail">
     <label for="mail">Email</label>
-    <div class="ligne"><input id="mail" type="email" autocomplete="email" placeholder="you@company.com" required><button type="submit">Send link</button></div>
+    <div class="ligne"><input id="mail" type="email" autocomplete="email" placeholder="you@company.com" required><button type="submit">Send code</button></div>
     <div class="bloc" id="bloc-code" hidden style="border:0;padding:0">
       <p class="msg" id="mail-info"></p>
-      <div class="ligne"><input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code, if the email shows one"><button type="button" id="btn-code">Verify</button></div>
+      <div class="ligne"><input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from the email"><button type="button" id="btn-code">Verify</button></div>
     </div>
   </form>
 
@@ -166,7 +166,7 @@
     try { await auth(`otp?redirect_to=${encodeURIComponent(retourMail())}`, { email, create_user: true }); }
     catch (e) { throw new Error(/not authorized|smtp|sending/i.test(e.message) ? 'Email sign-in is not set up yet. Use your personal key.' : e.message); }
     $('bloc-code').hidden = false;
-    $('mail-info').textContent = `Email sent to ${email}. Open the link on this device (check spam), or type the code if the email shows one.`;
+    $('mail-info').textContent = `Code sent to ${email}. Type it below (check spam if it does not arrive within a minute).`;
   });
   $('btn-code').onclick = essayer($('btn-code'), async () => {
     const s = await auth('verify', { type: 'email', email: $('mail').value.trim().toLowerCase(), token: $('code').value.trim() });
